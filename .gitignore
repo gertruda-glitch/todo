@@ -3,3 +3,4 @@ legacy/
 .DS_Store
 .claude/
 инструкция-для-проекта-Claude.md
+worker/secrets.local.txt

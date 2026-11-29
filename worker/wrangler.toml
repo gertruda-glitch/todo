@@ -1,0 +1,8 @@
+# Нужен только при деплое из терминала (npx wrangler deploy). Через панель Cloudflare не нужен.
+# Секреты: npx wrangler secret put FIREBASE_URL / LIST_ID / CONNECTOR_KEY
+name = "todo-mcp"
+main = "worker.js"
+compatibility_date = "2025-06-01"
+
+[vars]
+TIMEZONE = "Europe/Lisbon"
