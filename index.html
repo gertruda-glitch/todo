@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Мой список дел</title>
+<meta name="theme-color" content="#FAF8F4">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Дела">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="head-left">
+      <div class="greet" id="greet">Привет</div>
+      <div class="sub" id="sub"></div>
+    </div>
+    <button class="syncbtn" id="syncBtn" title="Синхронизация между устройствами">☁︎</button>
+  </header>
+
+  <div id="syncPanel" style="display:none"></div>
+
+  <div class="addbar">
+    <input id="newtask" type="text" placeholder="Что нужно сделать?" autocomplete="off" maxlength="200">
+    <button class="addbtn" id="add" title="Добавить">+</button>
+  </div>
+
+  <button class="bulktoggle" id="bulkToggle">✎ внести списком</button>
+  <div class="bulk" id="bulkPanel" style="display:none">
+    <textarea id="bulkText" placeholder="Одно дело в строке:
+текст | категория | флаги // заметка
+флаги: ! важное · ☀ сегодня · 🔁день 🔁неск 🔁неделя 🔁2недели 🔁сразу
+
+поиск | пс | !
+дизайн доклада / веб / англ | акр | ! ☀
+страница слова / дополнить | пс // куда видео, цитаты в тексте"></textarea>
+    <div class="bulkact">
+      <button id="bulkAdd">Добавить всё</button>
+      <button id="bulkCancel" class="linkbtn">отмена</button>
+    </div>
+  </div>
+
+  <div class="chips" id="chips"></div>
+
+  <div class="tabs">
+    <button class="tab on" data-f="today">☀️ Сегодня<span class="n" id="n-today"></span></button>
+    <button class="tab" data-f="active">Все<span class="n" id="n-active"></span></button>
+    <button class="tab" data-f="important">Важные<span class="n" id="n-important"></span></button>
+    <button class="tab" data-f="recurring">🔁 Регулярные<span class="n" id="n-recurring"></span></button>
+    <button class="tab" data-f="done">Сделано<span class="n" id="n-done"></span></button>
+  </div>
+
+  <ul id="list"></ul>
+
+  <div class="footer" id="footer" style="display:none">
+    <span id="progress"></span>
+    <button id="clear">Убрать выполненные</button>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

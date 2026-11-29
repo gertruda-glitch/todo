@@ -1,0 +1,451 @@
+const KEY='todos:all';
+const PALETTE=['#5B8C6E','#6E8CA8','#D08A5C','#A87E9B','#7C9A6E','#C98A8A','#8B86C4','#6FA3A0'];
+const CAD={
+  now:{sel:'Сразу снова',badge:'повторяется',days:0},
+  daily:{sel:'Каждый день',badge:'каждый день',days:1,morning:true},
+  semiweekly:{sel:'Несколько раз в неделю',badge:'неск. раз в неделю',days:3},
+  weekly:{sel:'Раз в неделю',badge:'раз в неделю',days:7},
+  biweekly:{sel:'Раз в 2 недели',badge:'раз в 2 недели',days:14}
+};
+let tasks=[], cats=[];
+let filter='today', selectedCat=null;
+const $=s=>document.querySelector(s);
+
+function soft(hex,a){const n=parseInt(hex.slice(1),16);return`rgba(${n>>16&255},${n>>8&255},${n&255},${a})`}
+function greeting(){const h=new Date().getHours();
+  if(h<6)return'Доброй ночи 🌙';if(h<12)return'Доброе утро ☀️';if(h<18)return'Добрый день 🌿';return'Добрый вечер 🌆'}
+function escapeHtml(s){return s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function wakeFrom(c){const d=CAD[c]||CAD.now;if(c==='now'||!d.days)return Date.now();
+  if(d.morning){const t=new Date();t.setDate(t.getDate()+1);t.setHours(5,0,0,0);return t.getTime()}
+  return Date.now()+d.days*86400000}
+function relDays(ts){const d=Math.ceil((ts-Date.now())/86400000);
+  if(d<=0)return'скоро';if(d===1)return'завтра';if(d<5)return'через '+d+' дн.';
+  if(d<8)return'через неделю';if(d<16)return'через 2 недели';return'через '+d+' дн.'}
+
+const isActive=t=>!t.done&&(!t.wakeAt||t.wakeAt<=Date.now());
+const isDormant=t=>!t.done&&t.wakeAt&&t.wakeAt>Date.now();
+const todayKey=()=>new Date().toDateString();
+const isToday=t=>t.today===todayKey();
+function toggleToday(id){const t=tasks.find(x=>x.id===id);if(t){t.today=isToday(t)?null:todayKey();save();render()}}
+
+// Память работает и внутри Claude (window.storage), и в обычном браузере (localStorage)
+const store={
+  async get(k){
+    if(window.storage){try{const r=await window.storage.get(k);return r?r.value:null}catch(e){}}
+    try{return localStorage.getItem(k)}catch(e){return null}
+  },
+  async set(k,v){
+    if(window.storage){try{await window.storage.set(k,v);return}catch(e){}}
+    try{localStorage.setItem(k,v)}catch(e){console.error('Не удалось сохранить',e)}
+  }
+};
+
+// ===== Синхронизация между устройствами =====
+const SYNCKEY='todos:sync';
+let sync={dbUrl:null,id:null};
+let pushTimer=null;
+function loadSync(){try{const v=localStorage.getItem(SYNCKEY);if(v){const s=JSON.parse(v);sync.dbUrl=s.dbUrl||null;sync.id=s.id||null}}catch(e){}}
+function saveSync(){try{localStorage.setItem(SYNCKEY,JSON.stringify(sync))}catch(e){}}
+const connected=()=>!!(sync.dbUrl&&sync.id);
+const dataUrl=()=>sync.dbUrl+'/lists/'+sync.id+'.json';
+function normalizeDb(u){u=(u||'').trim().replace(/\s/g,'');if(!u)return'';
+  if(!/^https?:\/\//.test(u))u='https://'+u;u=u.replace(/\/+$/,'').replace(/\.json$/,'');return u}
+function genId(){return 's'+Date.now().toString(36)+Math.random().toString(36).slice(2,12)}
+function shareCode(){return sync.dbUrl+'|'+sync.id}
+function setSyncStat(cls,msg){const el=document.getElementById('syncStat');if(el){el.className='syncstat '+cls;el.textContent=msg}}
+function schedulePush(){if(!connected())return;clearTimeout(pushTimer);pushTimer=setTimeout(pushCloud,800)}
+async function pushCloud(){
+  if(!connected())return;setSyncStat('wait','синхронизирую…');
+  try{const r=await fetch(dataUrl(),{method:'PUT',body:JSON.stringify({tasks,cats,updatedAt:localUpdatedAt})});
+    if(!r.ok)throw 0;setSyncStat('ok','✓ синхронизировано');
+  }catch(e){setSyncStat('err','нет связи с базой (на устройстве всё сохранено)')}
+}
+async function pullCloud(){
+  if(!connected())return;
+  try{const r=await fetch(dataUrl());
+    if(!r.ok)throw 0;const d=await r.json();
+    if(d&&(d.updatedAt||0)>localUpdatedAt){
+      tasks=d.tasks||[];cats=d.cats||[];localUpdatedAt=d.updatedAt||Date.now();
+      await store.set(KEY,JSON.stringify({tasks,cats,updatedAt:localUpdatedAt}));render();
+    }
+    setSyncStat('ok','✓ синхронизировано');
+  }catch(e){setSyncStat('err','нет связи с базой (на устройстве всё сохранено)')}
+}
+async function syncCreate(){
+  const el=document.getElementById('dbInput');const dbUrl=normalizeDb(el?el.value:'');
+  if(!dbUrl){setSyncStat('err','Вставь ссылку на базу (Database URL) из Firebase');return}
+  setSyncStat('wait','включаю…');
+  const prev={...sync};sync.dbUrl=dbUrl;sync.id=genId();localUpdatedAt=Date.now();
+  try{const r=await fetch(dataUrl(),{method:'PUT',body:JSON.stringify({tasks,cats,updatedAt:localUpdatedAt})});
+    if(!r.ok)throw 0;saveSync();renderSync();
+  }catch(e){sync=prev;setSyncStat('err','Не удалось записать в базу. Проверь ссылку и что правила базы открыты (см. шаг с правилами).')}
+}
+async function syncJoin(code){
+  code=(code||'').trim();if(!code)return;
+  const i=code.lastIndexOf('|');if(i<0){setSyncStat('err','Похоже, это не код подключения. Скопируй его целиком с первого устройства.');return}
+  const dbUrl=normalizeDb(code.slice(0,i));const id=code.slice(i+1).trim();
+  if(!dbUrl||!id){setSyncStat('err','Код неполный. Скопируй его целиком.');return}
+  setSyncStat('wait','подключаюсь…');const prev={...sync};sync.dbUrl=dbUrl;sync.id=id;
+  try{const r=await fetch(dataUrl());
+    if(!r.ok)throw 0;const d=await r.json();
+    if(d){tasks=d.tasks||[];cats=d.cats||[];localUpdatedAt=d.updatedAt||Date.now();
+      await store.set(KEY,JSON.stringify({tasks,cats,updatedAt:localUpdatedAt}))}
+    saveSync();renderSync();render();
+  }catch(e){sync=prev;setSyncStat('err','Подключиться не вышло. Проверь код и правила базы.')}
+}
+function syncOff(){sync={dbUrl:null,id:null};saveSync();renderSync()}
+function copyText(t,okmsg){if(navigator.clipboard)navigator.clipboard.writeText(t).then(()=>setSyncStat('ok',okmsg),()=>setSyncStat('err','не удалось скопировать — выдели и скопируй вручную'))}
+function copyCode(){copyText(shareCode(),'код подключения скопирован')}
+function exportCode(){copyText(JSON.stringify({tasks,cats,updatedAt:localUpdatedAt}),'код списка скопирован — вставь его на другом устройстве')}
+async function importCode(text){
+  try{const d=JSON.parse((text||'').trim());
+    if(!d||!Array.isArray(d.tasks))throw 0;
+    tasks=d.tasks;cats=d.cats||[];localUpdatedAt=Date.now();
+    await store.set(KEY,JSON.stringify({tasks,cats,updatedAt:localUpdatedAt}));
+    schedulePush();render();setSyncStat('ok','список загружен ✓');
+  }catch(e){setSyncStat('err','Код не распознан. Скопируй его целиком и попробуй снова.')}
+}
+
+function renderSync(){
+  const btn=document.getElementById('syncBtn');if(btn)btn.classList.toggle('on',connected());
+  const p=document.getElementById('syncPanel');if(!p||p.style.display==='none')return;
+  let auto;
+  if(connected()){
+    auto='<h4>Живая синхронизация включена ✓</h4>'+
+      '<p>На втором устройстве открой сайт → ☁︎ → «Второе устройство — по коду» и вставь этот код:</p>'+
+      '<div class="codebox"><code id="syncCode"></code><button id="copyCode">копировать</button></div>'+
+      '<div class="btnrow"><button class="ghost" id="syncOff">Отключить</button></div>';
+  }else{
+    auto='<h4>Живая синхронизация (Firebase)</h4>'+
+      '<p><b>Первое устройство:</b> вставь ссылку на базу из Firebase (Database URL) и нажми «Включить».</p>'+
+      '<input id="dbInput" placeholder="https://...firebasedatabase.app" autocomplete="off">'+
+      '<div class="btnrow"><button class="primary" id="syncCreate">Включить</button>'+
+      '<button class="ghost" id="syncJoinToggle">Второе устройство — по коду</button></div>'+
+      '<div id="joinWrap" style="display:none;margin-top:12px"><input id="joinInput" placeholder="Вставь код подключения" autocomplete="off"><button class="primary" id="syncJoin">Подключить</button></div>';
+  }
+  const manual='<hr style="border:0;border-top:1px solid var(--line);margin:16px 0">'+
+    '<h4>Перенос по коду — запасной способ</h4>'+
+    '<p>Работает всегда, без интернета: скопируй код списка на одном устройстве, вставь на другом.</p>'+
+    '<div class="btnrow"><button class="ghost" id="expBtn">Скопировать код списка</button>'+
+    '<button class="ghost" id="impToggle">Вставить код списка</button></div>'+
+    '<div id="impWrap" style="display:none;margin-top:12px"><textarea id="impInput" placeholder="Вставь сюда код списка с другого устройства" style="width:100%;min-height:80px;border:1px solid var(--line);border-radius:10px;padding:9px 11px;font-family:inherit;font-size:.85rem;outline:0;resize:vertical;box-sizing:border-box"></textarea><button class="primary" id="impBtn" style="margin-top:8px">Загрузить</button></div>';
+  p.innerHTML='<div class="syncpanel">'+auto+manual+
+    '<div class="syncstat '+(connected()?'ok':'wait')+'" id="syncStat">'+(connected()?'✓ синхронизировано':'')+'</div>'+
+    '<div class="note-small">Код — ключ к твоему списку, не публикуй его. На каждом устройстве остаётся локальная копия, так что данные не потеряются.</div></div>';
+  if(connected()){
+    document.getElementById('syncCode').textContent=shareCode();
+    document.getElementById('copyCode').onclick=copyCode;
+    document.getElementById('syncOff').onclick=syncOff;
+  }else{
+    document.getElementById('syncCreate').onclick=syncCreate;
+    document.getElementById('syncJoinToggle').onclick=()=>{const w=document.getElementById('joinWrap');w.style.display=w.style.display==='none'?'block':'none';if(w.style.display==='block')document.getElementById('joinInput').focus()};
+    document.getElementById('syncJoin').onclick=()=>syncJoin(document.getElementById('joinInput').value);
+  }
+  document.getElementById('expBtn').onclick=exportCode;
+  document.getElementById('impToggle').onclick=()=>{const w=document.getElementById('impWrap');w.style.display=w.style.display==='none'?'block':'none';if(w.style.display==='block')document.getElementById('impInput').focus()};
+  document.getElementById('impBtn').onclick=()=>importCode(document.getElementById('impInput').value);
+}
+let localUpdatedAt=0;
+async function load(){
+  loadSync();
+  try{const v=await store.get(KEY);
+    if(v){const d=JSON.parse(v);
+      if(Array.isArray(d)){tasks=d;cats=[]}else{tasks=d.tasks||[];cats=d.cats||[];localUpdatedAt=d.updatedAt||0}}
+  }catch(e){tasks=[];cats=[]}
+  const hasToday=tasks.some(t=>isActive(t)&&isToday(t));
+  filter=hasToday?'today':'active';
+  document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('on',x.dataset.f===filter));
+  render();renderSync();
+  if(connected())pullCloud();
+}
+async function save(){
+  localUpdatedAt=Date.now();
+  await store.set(KEY,JSON.stringify({tasks,cats,updatedAt:localUpdatedAt}));
+  schedulePush();
+}
+
+function catOf(id){return cats.find(c=>c.id===id)}
+function newId(){return Date.now()+''+Math.random().toString(36).slice(2,6)}
+
+function addTask(text){text=text.trim();if(!text)return;
+  tasks.unshift({id:newId(),text,note:'',done:false,important:false,cat:selectedCat,
+    recurring:false,cadence:null,wakeAt:null,created:Date.now(),completed:null});
+  save();render()}
+
+function toggle(id){const t=tasks.find(x=>x.id===id);if(!t)return;
+  if(!t.done){
+    t.done=true;t.completed=Date.now();
+    if(t.recurring){                       // вернуть свежую копию
+      tasks.unshift({id:newId(),text:t.text,note:t.note,done:false,important:t.important,
+        cat:t.cat,recurring:true,cadence:t.cadence,wakeAt:wakeFrom(t.cadence),
+        created:Date.now(),completed:null});
+    }
+  }else{t.done=false;t.completed=null}
+  save();render()}
+
+function awaken(id){const t=tasks.find(x=>x.id===id);if(t){t.wakeAt=Date.now();save();render()}}
+function star(id){const t=tasks.find(x=>x.id===id);if(t){t.important=!t.important;save();render()}}
+function remove(id){tasks=tasks.filter(x=>x.id!==id);save();render()}
+function clearDone(){tasks=tasks.filter(x=>!x.done);save();render()}
+
+function addCat(name){name=name.trim();if(!name)return;
+  const c={id:'c'+Date.now(),name,color:PALETTE[cats.length%PALETTE.length]};
+  cats.push(c);selectedCat=c.id;save();render()}
+function renameCat(id,name){const c=catOf(id);if(c&&name.trim()){c.name=name.trim();save();render()}}
+function deleteCat(id){tasks.forEach(t=>{if(t.cat===id)t.cat=null});
+  cats=cats.filter(c=>c.id!==id);if(selectedCat===id)selectedCat=null;save();render()}
+
+function base(){return selectedCat?tasks.filter(t=>t.cat===selectedCat):tasks}
+function visible(){const b=base();
+  if(filter==='today')return b.filter(t=>isActive(t)&&isToday(t)).sort((a,c)=>(c.important?1:0)-(a.important?1:0));
+  if(filter==='done')return b.filter(t=>t.done);
+  if(filter==='important')return b.filter(t=>isActive(t)&&t.important);
+  if(filter==='recurring')return b.filter(t=>!t.done&&t.recurring)
+    .sort((a,c)=>(isDormant(a)?1:0)-(isDormant(c)?1:0));
+  return b.filter(isActive).sort((a,c)=>(c.important?1:0)-(a.important?1:0));}
+
+function renderChips(){
+  const box=$('#chips');box.innerHTML='';
+  const all=document.createElement('button');
+  all.className='chip'+(selectedCat===null?' on':'');all.textContent='Все';
+  if(selectedCat===null)all.style.background=soft('#5B8C6E',.12);
+  all.onclick=()=>{selectedCat=null;render()};box.appendChild(all);
+  cats.forEach(c=>{
+    const chip=document.createElement('button');
+    chip.className='chip'+(selectedCat===c.id?' on':'');chip.title='Нажми — выбрать · ещё раз — изменить или удалить';
+    chip.innerHTML='<span class="dot" style="background:'+c.color+'"></span>'+escapeHtml(c.name);
+    if(selectedCat===c.id){chip.style.background=soft(c.color,.14);chip.style.borderColor=soft(c.color,.35)}
+    chip.onclick=()=>{if(selectedCat===c.id){editCat(chip,c)}else{selectedCat=c.id;render()}};
+    box.appendChild(chip);
+  });
+  const add=document.createElement('button');
+  add.className='chip addcat';add.textContent='+ категория';add.onclick=()=>newCat(add);
+  box.appendChild(add);
+}
+function newCat(btn){
+  const ed=document.createElement('div');ed.className='catedit';
+  const i=document.createElement('input');i.placeholder='Название';i.maxLength=24;
+  const ok=document.createElement('button');ok.textContent='✓';ok.style.color='var(--sage)';
+  ed.append(i,ok);btn.replaceWith(ed);i.focus();
+  const done=()=>{if(i.value.trim())addCat(i.value);else render()};
+  ok.onclick=done;
+  i.addEventListener('keydown',e=>{if(e.key==='Enter')done();if(e.key==='Escape')render()});
+  i.addEventListener('blur',()=>setTimeout(()=>{if(document.body.contains(i))done()},120));
+}
+function editCat(chip,c){
+  const ed=document.createElement('div');ed.className='catedit';
+  const i=document.createElement('input');i.value=c.name;i.maxLength=24;
+  const ok=document.createElement('button');ok.textContent='✓';ok.style.color='var(--sage)';
+  const del=document.createElement('button');del.textContent='удалить';del.style.fontSize='.78rem';
+  ed.append(i,ok,del);chip.replaceWith(ed);i.focus();i.select();
+  ok.onclick=()=>renameCat(c.id,i.value);del.onclick=()=>deleteCat(c.id);
+  i.addEventListener('keydown',e=>{if(e.key==='Enter')renameCat(c.id,i.value);if(e.key==='Escape')render()});
+  i.addEventListener('blur',()=>setTimeout(()=>{if(document.body.contains(i))renameCat(c.id,i.value)},160));
+}
+
+function render(){
+  const b=base();
+  const active=b.filter(isActive), done=b.filter(t=>t.done);
+  $('#greet').textContent=greeting();
+  $('#n-today').textContent=b.filter(t=>isActive(t)&&isToday(t)).length||'';
+  $('#n-active').textContent=active.length||'';
+  $('#n-important').textContent=active.filter(t=>t.important).length||'';
+  $('#n-recurring').textContent=b.filter(t=>!t.done&&t.recurring).length||'';
+  $('#n-done').textContent=done.length||'';
+  renderChips();
+
+  const doneToday=done.filter(t=>t.completed&&new Date(t.completed).toDateString()===new Date().toDateString()).length;
+  const where=selectedCat?' в «'+escapeHtml(catOf(selectedCat).name)+'»':'';
+  if(active.length===0&&done.length===0)
+    $('#sub').innerHTML=selectedCat?'Здесь пока пусто'+where+'.':'Здесь пока пусто. Запиши первое дело — и оно больше не вертится в голове.';
+  else if(active.length===0)$('#sub').innerHTML='Все дела закрыты'+where+'. Можно выдохнуть 🍃';
+  else $('#sub').innerHTML='Активных дел'+where+': <b>'+active.length+'</b>'+(doneToday?' · сегодня сделано: '+doneToday:'');
+
+  const items=visible(), list=$('#list');list.innerHTML='';
+  if(items.length===0){
+    const msgs={active:['🌿','Активных дел нет. Отдыхай или добавь новое.'],
+      today:['☀️','На сегодня пока ничего не выбрано. Жми ☀️ у дел, которые хочешь сделать именно сегодня.'],
+      important:['⭐','Тут будут дела, которые ты отметишь как важные.'],
+      recurring:['🔁','Регулярных дел пока нет. Нажми на любое дело и включи «Повторять».'],
+      done:['✨','Выполненные дела появятся здесь.']};
+    const[em,p]=msgs[filter];
+    list.innerHTML='<div class="empty"><div class="em">'+em+'</div><p>'+p+'</p></div>';
+  }else items.forEach(t=>list.appendChild(row(t)));
+
+  $('#footer').style.display=(filter==='done'&&done.length)?'flex':'none';
+  if(done.length)$('#progress').textContent='Выполнено '+done.length;
+}
+
+function row(t){
+  const dormant=isDormant(t);
+  const li=document.createElement('li');
+  li.className='task'+(t.done?' done':'')+(t.important&&!t.done&&!dormant?' imp':'')+(dormant?' sleep':'');
+
+  // левая иконка
+  if(dormant){const m=document.createElement('div');m.className='moon';m.textContent='💤';li.appendChild(m)}
+  else{
+    const check=document.createElement('button');check.className='check';check.title='Отметить выполненным';
+    check.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+    check.onclick=()=>toggle(t.id);li.appendChild(check);
+  }
+
+  const body=document.createElement('div');body.className='body';
+  const txt=document.createElement('div');txt.className='txt';txt.textContent=t.text;
+  txt.title='Нажми, чтобы изменить';txt.onclick=()=>edit(li,t);body.appendChild(txt);
+  if(t.note){const n=document.createElement('div');n.className='note';n.textContent=t.note;body.appendChild(n)}
+
+  const meta=document.createElement('div');meta.className='meta';
+  const c=catOf(t.cat);
+  if(c&&selectedCat===null){const tag=document.createElement('span');tag.className='tag';
+    tag.innerHTML='<span class="dot" style="background:'+c.color+'"></span>'+escapeHtml(c.name);meta.appendChild(tag)}
+  if(t.recurring&&!t.done&&!dormant){const r=document.createElement('span');r.className='rep';
+    r.textContent='🔁 '+(CAD[t.cadence]?CAD[t.cadence].badge:'повторяется');meta.appendChild(r)}
+  if(dormant){const s=document.createElement('span');s.className='sleeptxt';
+    s.textContent='вернётся '+relDays(t.wakeAt);meta.appendChild(s)}
+  if(isToday(t)&&!t.done&&!dormant&&filter!=='today'){const td=document.createElement('span');
+    td.className='rep';td.style.color='#B8862A';td.style.background='#FBF1DC';td.textContent='☀️ сегодня';meta.appendChild(td)}
+  if(meta.children.length)body.appendChild(meta);
+
+  const acts=document.createElement('div');acts.className='acts';
+  if(dormant){
+    const back=document.createElement('button');back.className='linkbtn';back.textContent='вернуть сейчас';
+    back.onclick=()=>awaken(t.id);acts.appendChild(back);
+  }else if(!t.done){
+    const sun=document.createElement('button');sun.className='iconbtn sun'+(isToday(t)?' on':'');
+    sun.title=isToday(t)?'Убрать из «Сегодня»':'Сделать сегодня';sun.textContent='☀';
+    sun.onclick=()=>toggleToday(t.id);acts.appendChild(sun);
+    const s=document.createElement('button');s.className='iconbtn star'+(t.important?' on':'');
+    s.title='Отметить важным';s.textContent=t.important?'★':'☆';s.onclick=()=>star(t.id);acts.appendChild(s);
+  }
+  const d=document.createElement('button');d.className='iconbtn';
+  d.title=t.recurring&&!t.done?'Прекратить повторять':'Удалить';d.textContent='✕';d.onclick=()=>remove(t.id);
+  acts.appendChild(d);
+
+  li.append(body,acts);return li;
+}
+
+function edit(li,t){
+  const body=li.querySelector('.body');body.innerHTML='';
+  const box=document.createElement('div');box.className='editing';
+  const i1=document.createElement('input');i1.value=t.text;i1.maxLength=200;
+  const i2=document.createElement('input');i2.className='small';i2.value=t.note||'';i2.placeholder='Заметка (необязательно)';i2.maxLength=120;
+  const sel=document.createElement('select');sel.className='small';
+  sel.innerHTML='<option value="">Без категории</option>'+cats.map(c=>'<option value="'+c.id+'"'+(t.cat===c.id?' selected':'')+'>'+escapeHtml(c.name)+'</option>').join('');
+
+  const reprow=document.createElement('div');reprow.className='reprow';
+  const lab=document.createElement('label');
+  const cb=document.createElement('input');cb.type='checkbox';cb.checked=!!t.recurring;
+  lab.append(cb,document.createTextNode('🔁 Повторять'));
+  const cad=document.createElement('select');cad.className='small';
+  cad.innerHTML=Object.keys(CAD).map(k=>'<option value="'+k+'"'+((t.cadence||'now')===k?' selected':'')+'>'+CAD[k].sel+'</option>').join('');
+  cad.style.display=cb.checked?'':'none';
+  cb.onchange=()=>cad.style.display=cb.checked?'':'none';
+  reprow.append(lab,cad);
+
+  box.append(i1,i2,sel,reprow);body.appendChild(box);i1.focus();i1.select();
+  const done=()=>{
+    t.text=i1.value.trim()||t.text;t.note=i2.value.trim();t.cat=sel.value||null;
+    const wasRec=t.recurring;t.recurring=cb.checked;
+    t.cadence=cb.checked?cad.value:null;
+    if(!cb.checked)t.wakeAt=null;
+    if(cb.checked&&!wasRec)t.wakeAt=null;     // только что включили — пусть будет активной
+    save();render();
+  };
+  i1.addEventListener('keydown',e=>{if(e.key==='Enter')i2.focus();if(e.key==='Escape')render()});
+  i2.addEventListener('keydown',e=>{if(e.key==='Enter')done();if(e.key==='Escape')render()});
+  box.addEventListener('focusout',e=>{if(!box.contains(e.relatedTarget))done()});
+}
+
+function findOrCreateCat(name){
+  name=(name||'').trim();if(!name)return null;
+  let c=cats.find(x=>x.name.toLowerCase()===name.toLowerCase());
+  if(!c){c={id:'c'+Date.now()+Math.random().toString(36).slice(2,5),name,
+    color:PALETTE[cats.length%PALETTE.length]};cats.push(c)}
+  return c.id;
+}
+// ===== Разбор строки «текст | категория | флаги // заметка» =====
+// Флаги: ! важное · ☀ сегодня · 🔁день 🔁неск 🔁неделя 🔁2недели 🔁сразу.
+// Флаги можно писать и в конце текста или категории (старый формат «текст ! | кат», «текст | кат !»).
+const REP_WORDS={
+  '':'now','сразу':'now','снова':'now',
+  'день':'daily','каждыйдень':'daily','ежедневно':'daily',
+  'неск':'semiweekly','несколько':'semiweekly',
+  'неделя':'weekly','неделю':'weekly','нед':'weekly',
+  '2недели':'biweekly','2нед':'biweekly','двенедели':'biweekly'
+};
+function flagOf(tok){
+  if(/^!+$/.test(tok))return{important:true};
+  if(/^☀️?$/u.test(tok))return{today:true};
+  const m=tok.match(/^🔁️?(.*)$/u);
+  if(m){const w=m[1].toLowerCase().replace(/[\s\-–.]/g,'');if(w in REP_WORDS)return{cadence:REP_WORDS[w]}}
+  return null;
+}
+// Срезает флаги с конца строки (или отовсюду, если all), складывает их в flags; возвращает остаток
+function stripFlags(s,flags,all){
+  const toks=s.trim().split(/\s+/).filter(Boolean);
+  if(all){const rest=[];for(const t of toks){const f=flagOf(t);if(f)Object.assign(flags,f);else rest.push(t)}return rest.join(' ')}
+  while(toks.length){const f=flagOf(toks[toks.length-1]);if(!f)break;Object.assign(flags,f);toks.pop()}
+  // «текст!» слитно — тоже важное
+  const last=toks.length-1;
+  if(last>=0&&/[^!]!+$/.test(toks[last])){flags.important=true;toks[last]=toks[last].replace(/!+$/,'')}
+  return toks.join(' ');
+}
+function parseLine(raw){
+  let s=(raw||'').trim();
+  s=s.replace(/^[\-\*•·•●]+\s*/,'').replace(/^\d+[.)]\s+/,'').replace(/^\[[ xX]?\]\s*/,'').trim(); // маркеры списка
+  if(!s)return null;
+  let note='';
+  const np=s.indexOf('//');
+  if(np>-1){note=s.slice(np+2).trim();s=s.slice(0,np).trim()}
+  const parts=s.split('|');
+  const flags={};
+  if(parts.length>2)stripFlags(parts.slice(2).join(' '),flags,true);
+  const catName=parts.length>1?stripFlags(parts[1],flags):'';
+  const text=stripFlags(parts[0],flags);
+  if(!text)return null;
+  return{text,catName,note,important:!!flags.important,today:!!flags.today,cadence:flags.cadence||null};
+}
+function bulkAdd(text){
+  const lines=text.split(/\r?\n/);let added=0;
+  for(const raw of lines){
+    const p=parseLine(raw);if(!p)continue;
+    const catId=p.catName?findOrCreateCat(p.catName):selectedCat;
+    tasks.unshift({id:newId(),text:p.text,note:p.note,done:false,important:p.important,cat:catId,
+      recurring:!!p.cadence,cadence:p.cadence,wakeAt:null,today:p.today?todayKey():null,
+      created:Date.now(),completed:null});
+    added++;
+  }
+  if(added){save();render()}
+  return added;
+}
+
+$('#bulkToggle').onclick=()=>{
+  const p=$('#bulkPanel');const open=p.style.display!=='none';
+  p.style.display=open?'none':'block';
+  $('#bulkToggle').textContent=open?'✎ внести списком':'⌃ свернуть';
+  if(!open)$('#bulkText').focus();
+};
+$('#bulkCancel').onclick=()=>{$('#bulkText').value='';$('#bulkToggle').onclick()};
+$('#bulkAdd').onclick=()=>{
+  const ta=$('#bulkText');const n=bulkAdd(ta.value);
+  ta.value='';$('#bulkPanel').style.display='none';$('#bulkToggle').textContent='✎ внести списком';
+};
+
+$('#add').onclick=()=>{const i=$('#newtask');addTask(i.value);i.value='';i.focus()};
+$('#newtask').addEventListener('keydown',e=>{if(e.key==='Enter'){addTask(e.target.value);e.target.value=''}});
+$('#clear').onclick=clearDone;
+document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{
+  filter=b.dataset.f;document.querySelectorAll('.tab').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on');render();
+});
+
+$('#syncBtn').onclick=()=>{
+  const p=$('#syncPanel');const open=p.style.display!=='none';
+  p.style.display=open?'none':'block';
+  if(!open){renderSync();if(connected())pullCloud()}
+};
+window.addEventListener('focus',()=>{if(connected())pullCloud()});
+setInterval(()=>{if(connected()&&!document.hidden)pullCloud()},25000);
+
+
+load();
