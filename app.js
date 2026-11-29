@@ -55,10 +55,10 @@ function shareCode(){return sync.dbUrl+'|'+sync.id}
 function setSyncStat(cls,msg){const el=document.getElementById('syncStat');if(el){el.className='syncstat '+cls;el.textContent=msg}}
 function schedulePush(){if(!connected())return;clearTimeout(pushTimer);pushTimer=setTimeout(pushCloud,800)}
 async function pushCloud(){
-  if(!connected())return;setSyncStat('wait','синхронизирую…');
+  if(!connected())return false;setSyncStat('wait','синхронизирую…');
   try{const r=await fetch(dataUrl(),{method:'PUT',body:JSON.stringify({tasks,cats,updatedAt:localUpdatedAt})});
-    if(!r.ok)throw 0;setSyncStat('ok','✓ синхронизировано');
-  }catch(e){setSyncStat('err','нет связи с базой (на устройстве всё сохранено)')}
+    if(!r.ok)throw 0;setSyncStat('ok','✓ синхронизировано');return true;
+  }catch(e){setSyncStat('err','нет связи с базой (на устройстве всё сохранено)');return false}
 }
 async function pullCloud(){
   if(!connected())return;
@@ -69,7 +69,53 @@ async function pullCloud(){
       await store.set(KEY,JSON.stringify({tasks,cats,updatedAt:localUpdatedAt}));render();
     }
     setSyncStat('ok','✓ синхронизировано');
-  }catch(e){setSyncStat('err','нет связи с базой (на устройстве всё сохранено)')}
+  }catch(e){setSyncStat('err','нет связи с базой (на устройстве всё сохранено)');return}
+  await pullInbox();
+}
+
+// ===== Входящие от Claude (коннектор пишет в /inbox/<id>, а не в сам список) =====
+const inboxUrl=()=>sync.dbUrl+'/inbox/'+sync.id+'.json';
+let freshIds=new Set(),inboxBusy=false;
+function applyOp(e){
+  const t=tasks.find(x=>x.id===e.id);if(!t)return false;
+  if(e.op==='complete'&&!t.done){completeTask(t);return true}
+  if(e.op==='today'&&!t.done){const v=typeof e.today==='string'?e.today:null;if((t.today||null)!==v){t.today=v;return true}}
+  return false;
+}
+async function pullInbox(){
+  if(!connected()||inboxBusy)return;inboxBusy=true;
+  try{
+    const r=await fetch(inboxUrl());if(!r.ok)return;
+    const d=await r.json();if(!d||typeof d!=='object')return;
+    const keys=Object.keys(d).sort();          // ключи Firebase идут по времени
+    let added=0,ops=0;const fresh=[];
+    for(const k of keys){const e=d[k];if(e&&e.kind==='op'&&applyOp(e))ops++}
+    for(const k of [...keys].reverse()){      // unshift переворачивает — так первое дело окажется сверху
+      const e=d[k];if(!e||e.kind==='op')continue;
+      const id='in_'+k;if(tasks.some(t=>t.id===id))continue;   // уже влито (например, другим устройством)
+      const text=String(e.text||'').trim().slice(0,200);if(!text)continue;
+      const cad=CAD[e.cadence]?e.cadence:null;
+      tasks.unshift({id,text,note:String(e.note||'').trim().slice(0,120),done:false,important:!!e.important,
+        cat:e.cat?findOrCreateCat(String(e.cat)):null,today:typeof e.today==='string'?e.today:null,
+        recurring:!!cad,cadence:cad,wakeAt:null,created:e.addedAt||Date.now(),completed:null});
+      fresh.push(id);added++;
+    }
+    if(added||ops){
+      localUpdatedAt=Date.now();
+      await store.set(KEY,JSON.stringify({tasks,cats,updatedAt:localUpdatedAt}));
+      clearTimeout(pushTimer);
+      if(!await pushCloud())return;           // не удалось записать список — входящие не трогаем, заберём ещё раз
+      fresh.forEach(id=>freshIds.add(id));render();
+      setTimeout(()=>{fresh.forEach(id=>freshIds.delete(id))},4000);
+      const parts=[];
+      if(added)parts.push('Claude добавил '+added+' '+plural(added,'дело','дела','дел'));
+      if(ops)parts.push((added?'обновил ':'Claude обновил ')+ops+' '+plural(ops,'дело','дела','дел'));
+      toast(parts.join(' · ')+' ✨');
+    }
+    const patch={};keys.forEach(k=>patch[k]=null); // удалить обработанные одним запросом
+    await fetch(inboxUrl(),{method:'PATCH',body:JSON.stringify(patch)});
+  }catch(e){}
+  finally{inboxBusy=false}
 }
 async function syncCreate(){
   const el=document.getElementById('dbInput');const dbUrl=normalizeDb(el?el.value:'');
@@ -172,15 +218,17 @@ function addTask(text){text=text.trim();if(!text)return;
     recurring:false,cadence:null,wakeAt:null,created:Date.now(),completed:null});
   save();render()}
 
+function completeTask(t){
+  t.done=true;t.completed=Date.now();
+  if(t.recurring){                       // вернуть свежую копию
+    tasks.unshift({id:newId(),text:t.text,note:t.note,done:false,important:t.important,
+      cat:t.cat,recurring:true,cadence:t.cadence,wakeAt:wakeFrom(t.cadence),
+      created:Date.now(),completed:null});
+  }
+}
 function toggle(id){const t=tasks.find(x=>x.id===id);if(!t)return;
-  if(!t.done){
-    t.done=true;t.completed=Date.now();
-    if(t.recurring){                       // вернуть свежую копию
-      tasks.unshift({id:newId(),text:t.text,note:t.note,done:false,important:t.important,
-        cat:t.cat,recurring:true,cadence:t.cadence,wakeAt:wakeFrom(t.cadence),
-        created:Date.now(),completed:null});
-    }
-  }else{t.done=false;t.completed=null}
+  if(!t.done)completeTask(t);
+  else{t.done=false;t.completed=null}
   save();render()}
 
 function awaken(id){const t=tasks.find(x=>x.id===id);if(t){t.wakeAt=Date.now();save();render()}}
@@ -279,7 +327,7 @@ function render(){
 function row(t){
   const dormant=isDormant(t);
   const li=document.createElement('li');
-  li.className='task'+(t.done?' done':'')+(t.important&&!t.done&&!dormant?' imp':'')+(dormant?' sleep':'');
+  li.className='task'+(t.done?' done':'')+(t.important&&!t.done&&!dormant?' imp':'')+(dormant?' sleep':'')+(freshIds.has(t.id)?' fresh':'');
 
   // левая иконка
   if(dormant){const m=document.createElement('div');m.className='moon';m.textContent='💤';li.appendChild(m)}
