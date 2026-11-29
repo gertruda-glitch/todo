@@ -34,17 +34,20 @@
     <button class="addbtn" id="add" title="Добавить">+</button>
   </div>
 
-  <button class="bulktoggle" id="bulkToggle">✎ внести списком</button>
+  <button class="bulktoggle" id="bulkToggle">📋 Вставить из Claude</button>
   <div class="bulk" id="bulkPanel" style="display:none">
-    <textarea id="bulkText" placeholder="Одно дело в строке:
+    <button class="pastebtn" id="pasteBtn">Вставить из буфера</button>
+    <textarea id="bulkText" placeholder="Вставь сюда ответ Claude целиком или пиши сама, одно дело в строке:
 текст | категория | флаги // заметка
 флаги: ! важное · ☀ сегодня · 🔁день 🔁неск 🔁неделя 🔁2недели 🔁сразу
 
 поиск | пс | !
 дизайн доклада / веб / англ | акр | ! ☀
-страница слова / дополнить | пс // куда видео, цитаты в тексте"></textarea>
+страница слова | пс // куда видео, цитаты в тексте"></textarea>
+    <div class="drafthint" id="draftHint"></div>
+    <div class="draft" id="draft"></div>
     <div class="bulkact">
-      <button id="bulkAdd">Добавить всё</button>
+      <button id="bulkAdd" disabled>Добавить</button>
       <button id="bulkCancel" class="linkbtn">отмена</button>
     </div>
   </div>
@@ -66,6 +69,8 @@
     <button id="clear">Убрать выполненные</button>
   </div>
 </div>
+
+<div class="toast" id="toast" role="status"></div>
 
 <script src="app.js"></script>
 </body>

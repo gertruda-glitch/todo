@@ -405,31 +405,102 @@ function parseLine(raw){
   if(!text)return null;
   return{text,catName,note,important:!!flags.important,today:!!flags.today,cadence:flags.cadence||null};
 }
-function bulkAdd(text){
-  const lines=text.split(/\r?\n/);let added=0;
-  for(const raw of lines){
-    const p=parseLine(raw);if(!p)continue;
-    const catId=p.catName?findOrCreateCat(p.catName):selectedCat;
-    tasks.unshift({id:newId(),text:p.text,note:p.note,done:false,important:p.important,cat:catId,
-      recurring:!!p.cadence,cadence:p.cadence,wakeAt:null,today:p.today?todayKey():null,
+// ===== Вставка из Claude: весь ответ → строки → превью карточек =====
+// Если в тексте есть блок ```, берём только его строки (пояснения Claude вокруг — мимо).
+// Без блока: все строки, кроме заголовков и фраз вроде «Вот твои дела:». Лишнее видно в превью.
+function extractLines(text){
+  const lines=(text||'').split(/\r?\n/);
+  const inBlock=[];let open=false,hasBlock=false;
+  for(const l of lines){
+    if(/^\s*```/.test(l)){open=!open;hasBlock=true;continue}
+    if(open)inBlock.push(l);
+  }
+  let cand=(hasBlock?inBlock:lines).map(l=>l.trim()).filter(Boolean);
+  if(!hasBlock)cand=cand.filter(l=>!/^#/.test(l)&&!/:\s*$/.test(l));
+  return cand;
+}
+let draft=[];
+function parseDraft(text){
+  draft=[];
+  for(const l of extractLines(text)){
+    const p=parseLine(l);if(!p)continue;
+    let cat=selectedCat;
+    if(p.catName){const c=cats.find(x=>x.name.toLowerCase()===p.catName.toLowerCase());cat=c?c.id:'new:'+p.catName}
+    draft.push({text:p.text,note:p.note,cat,important:p.important,today:p.today,cadence:p.cadence});
+  }
+  renderDraft();
+}
+function plural(n,a,b,c){const m=n%10,h=n%100;return m===1&&h!==11?a:(m>=2&&m<=4&&(h<10||h>=20)?b:c)}
+const CAD_SHORT={now:'сразу',daily:'день',semiweekly:'неск.',weekly:'неделя',biweekly:'2 недели'};
+function renderDraft(){
+  const box=$('#draft');box.innerHTML='';
+  const newNames=[...new Set(draft.filter(d=>d.cat&&d.cat.startsWith('new:')).map(d=>d.cat))];
+  draft.forEach((d,i)=>{
+    const card=document.createElement('div');card.className='dcard'+(d.important?' imp':'');
+    const t=document.createElement('input');t.className='dtext';t.value=d.text;t.maxLength=200;
+    t.oninput=()=>{d.text=t.value};
+    const n=document.createElement('input');n.className='dnote';n.value=d.note;n.placeholder='заметка';n.maxLength=120;
+    n.oninput=()=>{d.note=n.value};
+    const row=document.createElement('div');row.className='drow';
+    const sel=document.createElement('select');
+    sel.innerHTML='<option value="">без категории</option>'+
+      cats.map(c=>'<option value="'+c.id+'">'+escapeHtml(c.name)+'</option>').join('')+
+      newNames.map(v=>'<option value="'+escapeHtml(v)+'">＋ '+escapeHtml(v.slice(4))+'</option>').join('');
+    sel.value=d.cat||'';sel.onchange=()=>{d.cat=sel.value||null;renderDraft()};
+    const c=d.cat&&!d.cat.startsWith('new:')?catOf(d.cat):null;
+    if(c)sel.style.borderColor=soft(c.color,.6);
+    const star=document.createElement('button');star.className='dflag'+(d.important?' on star':'');star.textContent=d.important?'★':'☆';
+    star.title='Важное';star.onclick=()=>{d.important=!d.important;renderDraft()};
+    const sun=document.createElement('button');sun.className='dflag'+(d.today?' on sun':'');sun.textContent='☀';
+    sun.title='На сегодня';sun.onclick=()=>{d.today=!d.today;renderDraft()};
+    const rep=document.createElement('select');rep.className='drep'+(d.cadence?' on':'');rep.title='Повторять';
+    rep.innerHTML='<option value="">🔁</option>'+Object.keys(CAD_SHORT).map(k=>'<option value="'+k+'">🔁 '+CAD_SHORT[k]+'</option>').join('');
+    rep.value=d.cadence||'';rep.onchange=()=>{d.cadence=rep.value||null;renderDraft()};
+    const del=document.createElement('button');del.className='dflag del';del.textContent='✕';del.title='Не добавлять';
+    del.onclick=()=>{draft.splice(i,1);renderDraft()};
+    row.append(sel,star,sun,rep,del);
+    card.append(t,n,row);box.appendChild(card);
+  });
+  const btn=$('#bulkAdd');
+  btn.disabled=!draft.length;
+  btn.textContent=draft.length?'Добавить '+draft.length+' '+plural(draft.length,'дело','дела','дел'):'Добавить';
+  const ta=$('#bulkText');
+  $('#draftHint').textContent=(ta.value.trim()&&!draft.length)?'Не нашла здесь дел. Одно дело в строке: текст | категория | флаги':'';
+}
+function addDraft(){
+  let added=0;
+  for(const d of [...draft].reverse()){   // unshift переворачивает — так сверху окажется первое дело из списка
+    const text=(d.text||'').trim();if(!text)continue;
+    const cat=d.cat&&d.cat.startsWith('new:')?findOrCreateCat(d.cat.slice(4)):(d.cat||null);
+    tasks.unshift({id:newId(),text,note:(d.note||'').trim(),done:false,important:!!d.important,cat,
+      recurring:!!d.cadence,cadence:d.cadence||null,wakeAt:null,today:d.today?todayKey():null,
       created:Date.now(),completed:null});
     added++;
   }
   if(added){save();render()}
   return added;
 }
+let toastTimer=null;
+function toast(msg){const el=$('#toast');el.textContent=msg;el.classList.add('show');
+  clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.classList.remove('show'),2600)}
 
+function closePaste(){draft=[];$('#bulkText').value='';renderDraft();
+  $('#bulkPanel').style.display='none';$('#bulkToggle').textContent='📋 Вставить из Claude'}
 $('#bulkToggle').onclick=()=>{
-  const p=$('#bulkPanel');const open=p.style.display!=='none';
-  p.style.display=open?'none':'block';
-  $('#bulkToggle').textContent=open?'✎ внести списком':'⌃ свернуть';
-  if(!open)$('#bulkText').focus();
+  const p=$('#bulkPanel');if(p.style.display!=='none'){closePaste();return}
+  p.style.display='block';$('#bulkToggle').textContent='⌃ свернуть';$('#bulkText').focus();
 };
-$('#bulkCancel').onclick=()=>{$('#bulkText').value='';$('#bulkToggle').onclick()};
-$('#bulkAdd').onclick=()=>{
-  const ta=$('#bulkText');const n=bulkAdd(ta.value);
-  ta.value='';$('#bulkPanel').style.display='none';$('#bulkToggle').textContent='✎ внести списком';
-};
+let parseTimer=null;
+$('#bulkText').addEventListener('input',()=>{clearTimeout(parseTimer);parseTimer=setTimeout(()=>parseDraft($('#bulkText').value),200)});
+$('#bulkText').addEventListener('paste',()=>setTimeout(()=>parseDraft($('#bulkText').value),0));
+if(navigator.clipboard&&navigator.clipboard.readText){
+  $('#pasteBtn').onclick=async()=>{
+    try{const t=await navigator.clipboard.readText();if(t){$('#bulkText').value=t;parseDraft(t)}}
+    catch(e){$('#bulkText').focus();toast('Не дали доступ к буферу — вставь вручную')}
+  };
+}else $('#pasteBtn').style.display='none';
+$('#bulkCancel').onclick=closePaste;
+$('#bulkAdd').onclick=()=>{const n=addDraft();closePaste();if(n)toast('Добавлено '+n+' '+plural(n,'дело','дела','дел')+' ✓')};
 
 $('#add').onclick=()=>{const i=$('#newtask');addTask(i.value);i.value='';i.focus()};
 $('#newtask').addEventListener('keydown',e=>{if(e.key==='Enter'){addTask(e.target.value);e.target.value=''}});

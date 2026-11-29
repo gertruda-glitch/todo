@@ -135,3 +135,37 @@ header{display:flex;justify-content:space-between;align-items:flex-start;gap:12p
 
 :focus-visible{outline:2px solid var(--sage);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* ===== Вставка из Claude: превью карточек ===== */
+.bulkact #bulkAdd:disabled{background:var(--faint);cursor:default}
+.pastebtn{display:block;width:100%;border:1px dashed var(--sage);background:var(--sage-soft);color:var(--sage);
+  font-family:inherit;font-size:.9rem;font-weight:500;padding:11px;border-radius:12px;cursor:pointer;margin-bottom:9px}
+.pastebtn:active{transform:scale(.98)}
+.drafthint{font-size:.82rem;color:var(--warm);margin-top:8px}.drafthint:empty{display:none}
+.draft{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.draft:empty{display:none}
+.dcard{background:var(--card);border:1px solid var(--line);border-radius:13px;padding:10px 10px 9px 12px;
+  box-shadow:var(--shadow);animation:in .25s ease}
+.dcard.imp{border-left:3px solid var(--warm)}
+.dcard input{width:100%;border:0;outline:0;font-family:inherit;color:var(--ink);background:transparent;padding:2px 0}
+.dcard .dtext{font-size:1rem}
+.dcard .dnote{font-size:.8rem;color:var(--muted)}
+.dcard .dnote::placeholder{color:var(--faint)}
+.dcard input:focus{border-bottom:1px solid var(--sage-soft)}
+.drow{display:flex;align-items:center;gap:4px;margin-top:6px}
+.drow select{border:1px solid var(--line);border-radius:8px;padding:5px 6px;font-family:inherit;font-size:.8rem;
+  color:var(--ink);background:var(--card);outline:0;min-width:0}
+.drow select:first-child{flex:1 1 0}
+.drow select.drep{color:var(--muted);flex:0 1 auto;max-width:104px}
+.drow select.drep.on{color:var(--sage);background:var(--sage-soft);border-color:transparent}
+.dflag{flex-shrink:0;border:0;background:transparent;cursor:pointer;width:32px;height:32px;border-radius:8px;
+  color:var(--faint);font-size:1rem;display:grid;place-items:center;padding:0}
+.dflag:hover{background:var(--paper)}
+.dflag.on.star{color:var(--warm)}
+.dflag.on.sun{color:#E0A93B;background:#FBF1DC}
+.dflag.del:hover{color:var(--warm)}
+
+.toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translate(-50%,20px);
+  background:var(--ink);color:#fff;font-size:.88rem;padding:10px 18px;border-radius:12px;opacity:0;pointer-events:none;
+  transition:opacity .25s,transform .25s;box-shadow:var(--shadow);white-space:nowrap}
+.toast.show{opacity:1;transform:translate(-50%,0)}
