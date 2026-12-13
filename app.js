@@ -569,21 +569,30 @@ function renderDraft(){
   });
   const btn=$('#bulkAdd');
   btn.disabled=!draft.length;
+  $('#bulkPanel').classList.toggle('ready',!!draft.length);
   btn.textContent=draft.length?'Добавить '+draft.length+' '+plural(draft.length,'дело','дела','дел'):'Добавить';
   const ta=$('#bulkText');
   $('#draftHint').textContent=(ta.value.trim()&&!draft.length)?'Не нашла здесь дел. Одно дело в строке: текст | категория | флаги':'';
 }
+function setFilter(f){filter=f;document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('on',x.dataset.f===f))}
 function addDraft(){
-  let added=0;
+  let added=0;const ids=[];
   for(const d of [...draft].reverse()){   // unshift переворачивает — так сверху окажется первое дело из списка
     const text=(d.text||'').trim();if(!text)continue;
     const cat=d.cat&&d.cat.startsWith('new:')?findOrCreateCat(d.cat.slice(4)):(d.cat||null);
-    tasks.unshift({id:newId(),text,note:(d.note||'').trim(),done:false,important:!!d.important,cat,
+    const id=newId();ids.push(id);
+    tasks.unshift({id,text,note:(d.note||'').trim(),done:false,important:!!d.important,cat,
       recurring:!!d.cadence,cadence:d.cadence||null,wakeAt:null,today:d.today?todayKey():null,
       created:Date.now(),completed:null});
     added++;
   }
-  if(added){save();render()}
+  if(added){
+    // показать добавленное: если на текущей вкладке видно не всё, открыть «Все»
+    const seen=new Set(visible().map(t=>t.id));
+    if(!ids.every(id=>seen.has(id))){selectedCat=null;setFilter('active')}
+    ids.forEach(id=>freshIds.add(id));setTimeout(()=>ids.forEach(id=>freshIds.delete(id)),4000);
+    save();render();
+  }
   return added;
 }
 let toastTimer=null;
@@ -593,8 +602,13 @@ function toast(msg){const el=$('#toast');el.textContent=msg;el.classList.add('sh
 function closePaste(){draft=[];$('#bulkText').value='';renderDraft();
   $('#bulkPanel').style.display='none';$('#bulkToggle').textContent='📋 Вставить из Claude'}
 $('#bulkToggle').onclick=()=>{
-  const p=$('#bulkPanel');if(p.style.display!=='none'){closePaste();return}
-  p.style.display='block';$('#bulkToggle').textContent='⌃ свернуть';$('#bulkText').focus();
+  const p=$('#bulkPanel');
+  if(p.style.display!=='none'){          // свернуть — не значит выбросить: стирает только «отмена»
+    if(!draft.length){closePaste();return}
+    p.style.display='none';
+    $('#bulkToggle').textContent='📋 Вставить из Claude · ещё не добавлено: '+draft.length;return;
+  }
+  p.style.display='block';$('#bulkToggle').textContent='⌃ свернуть';if(!draft.length)$('#bulkText').focus();
 };
 let parseTimer=null;
 $('#bulkText').addEventListener('input',()=>{clearTimeout(parseTimer);parseTimer=setTimeout(()=>parseDraft($('#bulkText').value),200)});
@@ -606,7 +620,7 @@ if(navigator.clipboard&&navigator.clipboard.readText){
   };
 }else $('#pasteBtn').style.display='none';
 $('#bulkCancel').onclick=closePaste;
-$('#bulkAdd').onclick=()=>{const n=addDraft();closePaste();if(n)toast('Добавлено '+n+' '+plural(n,'дело','дела','дел')+' ✓')};
+$('#bulkAdd').onclick=()=>{const n=addDraft();closePaste();window.scrollTo(0,0);if(n)toast('Добавлено '+n+' '+plural(n,'дело','дела','дел')+' ✓')};
 
 $('#add').onclick=()=>{const i=$('#newtask');addTask(i.value);i.value='';i.focus()};
 $('#newtask').addEventListener('keydown',e=>{if(e.key==='Enter'){addTask(e.target.value);e.target.value=''}});
