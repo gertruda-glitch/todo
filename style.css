@@ -173,3 +173,7 @@ header{display:flex;justify-content:space-between;align-items:flex-start;gap:12p
 /* Дела, которые только что пришли от Claude */
 .task.fresh{animation:in .3s ease,fresh 3.5s ease}
 @keyframes fresh{0%,40%{background:#FBF1DC;border-color:#EBCB8B}100%{background:var(--card)}}
+
+/* Перетаскивание категорий */
+.chip[data-cat]{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.chip.drag{position:relative;z-index:2;cursor:grabbing;transition:none;border-color:var(--sage);color:var(--ink);box-shadow:0 4px 14px rgba(46,51,46,.16)}

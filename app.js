@@ -252,7 +252,64 @@ function visible(){const b=base();
     .sort((a,c)=>(isDormant(a)?1:0)-(isDormant(c)?1:0));
   return b.filter(isActive).sort((a,c)=>(c.important?1:0)-(a.important?1:0));}
 
+// ===== Перетаскивание категорий =====
+// Мышь: просто потянуть. Палец: подержать и потянуть (обычный свайп листает ряд).
+let chipDrag=null,chipClickOff=false;
+function chipPress(ev,chip){
+  if(ev.button||chipDrag)return;
+  const touch=ev.pointerType!=='mouse',box=$('#chips');
+  const d=chipDrag={chip,on:false,x:ev.clientX,tx:0,raf:0};
+  const maxScroll=box.scrollWidth-box.clientWidth;   // сдвинутая кнопка растягивает ряд, дальше конца не листаем
+  const x0=ev.clientX,y0=ev.clientY,pid=ev.pointerId;
+  const grab=x0-chip.getBoundingClientRect().left;
+  const begin=()=>{if(!chip.isConnected){end(false);return}d.on=true;chip.classList.add('drag');if(touch&&navigator.vibrate)navigator.vibrate(15);tick()};
+  const isCat=el=>el&&el.dataset.cat;
+  const mid=el=>{const r=el.getBoundingClientRect();return r.left+r.width/2};
+  const place=()=>{
+    const left=d.x-grab,center=left+chip.offsetWidth/2;
+    // двигаем соседей, а не саму кнопку: так палец её не «теряет»
+    while(isCat(chip.previousElementSibling)&&center<mid(chip.previousElementSibling))chip.after(chip.previousElementSibling);
+    while(isCat(chip.nextElementSibling)&&center>mid(chip.nextElementSibling))chip.before(chip.nextElementSibling);
+    d.tx=left-(chip.getBoundingClientRect().left-d.tx);
+    chip.style.transform='translateX('+d.tx+'px)';
+  };
+  const tick=()=>{                               // у края ряд сам прокручивается
+    const r=box.getBoundingClientRect();
+    if(d.x<r.left+36)box.scrollLeft-=6;else if(d.x>r.right-36)box.scrollLeft=Math.min(maxScroll,box.scrollLeft+6);
+    place();d.raf=requestAnimationFrame(tick);
+  };
+  const timer=touch?setTimeout(begin,350):0;
+  const end=keep=>{
+    clearTimeout(timer);cancelAnimationFrame(d.raf);
+    document.removeEventListener('pointermove',move);document.removeEventListener('pointerup',up);
+    document.removeEventListener('pointercancel',cancel);
+    chipDrag=null;if(!d.on)return;
+    chipClickOff=true;setTimeout(()=>{chipClickOff=false},50);   // чтобы отпускание не сработало как нажатие
+    if(keep){
+      place();
+      const ids=[...box.querySelectorAll('[data-cat]')].map(el=>el.dataset.cat);
+      const pos=c=>{const i=ids.indexOf(c.id);return i<0?ids.length:i};
+      const before=cats.map(c=>c.id).join();
+      cats.sort((a,b)=>pos(a)-pos(b));
+      if(cats.map(c=>c.id).join()!==before)save();
+    }
+    const sl=box.scrollLeft;render();box.scrollLeft=sl;
+  };
+  const move=e=>{if(e.pointerId!==pid)return;d.x=e.clientX;
+    if(d.on)return;
+    const far=Math.hypot(e.clientX-x0,e.clientY-y0);
+    if(touch){if(far>10)end(false)}else if(far>6)begin()};
+  const up=e=>{if(e.pointerId===pid)end(true)};
+  const cancel=e=>{if(e.pointerId===pid)end(false)};
+  document.addEventListener('pointermove',move);document.addEventListener('pointerup',up);
+  document.addEventListener('pointercancel',cancel);
+}
+$('#chips').addEventListener('touchmove',e=>{if(chipDrag&&chipDrag.on)e.preventDefault()},{passive:false});
+$('#chips').addEventListener('contextmenu',e=>{if(chipDrag)e.preventDefault()});
+$('#chips').addEventListener('click',e=>{if(chipClickOff){e.stopPropagation();e.preventDefault()}},true);
+
 function renderChips(){
+  if(chipDrag&&chipDrag.on)return;               // не перерисовывать ряд под пальцем
   const box=$('#chips');box.innerHTML='';
   const all=document.createElement('button');
   all.className='chip'+(selectedCat===null?' on':'');all.textContent='Все';
@@ -260,7 +317,8 @@ function renderChips(){
   all.onclick=()=>{selectedCat=null;render()};box.appendChild(all);
   cats.forEach(c=>{
     const chip=document.createElement('button');
-    chip.className='chip'+(selectedCat===c.id?' on':'');chip.title='Нажми — выбрать · ещё раз — изменить или удалить';
+    chip.className='chip'+(selectedCat===c.id?' on':'');chip.title='Нажми — выбрать · ещё раз — изменить или удалить · потяни — переставить';
+    chip.dataset.cat=c.id;chip.onpointerdown=e=>chipPress(e,chip);
     chip.innerHTML='<span class="dot" style="background:'+c.color+'"></span>'+escapeHtml(c.name);
     if(selectedCat===c.id){chip.style.background=soft(c.color,.14);chip.style.borderColor=soft(c.color,.35)}
     chip.onclick=()=>{if(selectedCat===c.id){editCat(chip,c)}else{selectedCat=c.id;render()}};
