@@ -182,3 +182,8 @@ header{display:flex;justify-content:space-between;align-items:flex-start;gap:12p
 .bulk.ready .bulkact{position:sticky;bottom:0;z-index:3;background:var(--paper);border-top:1px solid var(--line);
   margin-top:10px;padding:10px 0 calc(10px + env(safe-area-inset-bottom))}
 .bulk.ready .bulkact #bulkAdd{flex:1;padding:13px 18px;font-size:1rem}
+
+/* Подсказка: устройство не подключено к общему списку */
+.synchint{display:block;width:100%;text-align:left;border:0;border-radius:12px;background:#FBF1DC;color:#8A6420;
+  font-family:inherit;font-size:.85rem;line-height:1.4;padding:10px 14px;margin:-8px 0 16px;cursor:pointer}
+.syncpanel button:disabled{opacity:.5;cursor:default}

@@ -123,7 +123,7 @@ async function syncCreate(){
   setSyncStat('wait','включаю…');
   const prev={...sync};sync.dbUrl=dbUrl;sync.id=genId();localUpdatedAt=Date.now();
   try{const r=await fetch(dataUrl(),{method:'PUT',body:JSON.stringify({tasks,cats,updatedAt:localUpdatedAt})});
-    if(!r.ok)throw 0;saveSync();renderSync();
+    if(!r.ok)throw 0;saveSync();renderSync();render();
   }catch(e){sync=prev;setSyncStat('err','Не удалось записать в базу. Проверь ссылку и что правила базы открыты (см. шаг с правилами).')}
 }
 async function syncJoin(code){
@@ -131,15 +131,85 @@ async function syncJoin(code){
   const i=code.lastIndexOf('|');if(i<0){setSyncStat('err','Похоже, это не код подключения. Скопируй его целиком с первого устройства.');return}
   const dbUrl=normalizeDb(code.slice(0,i));const id=code.slice(i+1).trim();
   if(!dbUrl||!id){setSyncStat('err','Код неполный. Скопируй его целиком.');return}
-  setSyncStat('wait','подключаюсь…');const prev={...sync};sync.dbUrl=dbUrl;sync.id=id;
-  try{const r=await fetch(dataUrl());
-    if(!r.ok)throw 0;const d=await r.json();
-    if(d){tasks=d.tasks||[];cats=d.cats||[];localUpdatedAt=d.updatedAt||Date.now();
-      await store.set(KEY,JSON.stringify({tasks,cats,updatedAt:localUpdatedAt}))}
-    saveSync();renderSync();render();
-  }catch(e){sync=prev;setSyncStat('err','Подключиться не вышло. Проверь код и правила базы.')}
+  setSyncStat('wait','подключаюсь…');
+  const to={dbUrl,id};
+  try{
+    const d=await fetchList(to);
+    const theirs=new Set(((d&&d.tasks)||[]).map(t=>t.id));
+    const mineOnly=tasks.filter(t=>!theirs.has(t.id)).length;
+    if(d&&theirs.size&&mineOnly){askJoin(to,d);return}        // два разных списка — решает Карина
+    await finishJoin(to,theirs.size||!tasks.length?'cloud':'mine');
+  }catch(e){setSyncStat('err','Подключиться не вышло. Проверь код и правила базы.')}
 }
-function syncOff(){sync={dbUrl:null,id:null};saveSync();renderSync()}
+async function fetchList(to){
+  const r=await fetch(to.dbUrl+'/lists/'+to.id+'.json');if(!r.ok)throw 0;return r.json();
+}
+// Объединить два списка: ничего не выбрасываем, одинаковые активные дела не двоим
+function mergeLists(mine,cloud){
+  const norm=x=>String(x||'').trim().toLowerCase().replace(/\s+/g,' ');
+  const outCats=(cloud.cats||[]).map(c=>({...c})),map={};
+  for(const c of mine.cats||[]){
+    let k=outCats.find(x=>x.id===c.id)||outCats.find(x=>norm(x.name)===norm(c.name));
+    if(!k){k={...c};outCats.push(k)}
+    map[c.id]=k.id;
+  }
+  const order=(mine.cats||[]).map(c=>map[c.id]);             // порядок категорий — как на этом устройстве
+  const pos=c=>{const i=order.indexOf(c.id);return i<0?order.length:i};
+  outCats.sort((a,b)=>pos(a)-pos(b));
+  const outTasks=(cloud.tasks||[]).map(t=>({...t})),ids=new Set(outTasks.map(t=>t.id)),add=[];
+  for(const t of mine.tasks||[]){
+    if(ids.has(t.id))continue;
+    const cat=t.cat?map[t.cat]||null:null;
+    const same=!t.done&&outTasks.find(x=>!x.done&&norm(x.text)===norm(t.text)&&(x.cat||null)===cat);
+    if(same){                                                // то же дело: дополняем, второе не заводим
+      same.important=!!(same.important||t.important);
+      if(!same.note)same.note=t.note||'';
+      if(t.today)same.today=t.today;
+      if(!same.recurring&&t.recurring){same.recurring=true;same.cadence=t.cadence||null;same.wakeAt=t.wakeAt||null}
+      continue;
+    }
+    add.push({...t,cat});
+  }
+  return{tasks:[...add,...outTasks],cats:outCats};
+}
+async function finishJoin(to,mode){
+  const d=await fetchList(to)||{};                           // свежая копия: пока выбирали, могла измениться
+  const mine={tasks,cats,updatedAt:localUpdatedAt};
+  if(tasks.length)try{localStorage.setItem('todos:backup',JSON.stringify({at:Date.now(),mine,cloud:d}))}catch(e){}
+  let next;
+  if(mode==='cloud')next={tasks:d.tasks||[],cats:d.cats||[],updatedAt:d.updatedAt||Date.now()};
+  else{
+    next={...(mode==='merge'?mergeLists(mine,d):{tasks,cats}),updatedAt:Date.now()};
+    const r=await fetch(to.dbUrl+'/lists/'+to.id+'.json',{method:'PUT',body:JSON.stringify(next)});
+    if(!r.ok)throw 0;                                        // не записалось — на устройстве всё как было
+  }
+  clearTimeout(pushTimer);
+  tasks=next.tasks;cats=next.cats;localUpdatedAt=next.updatedAt;selectedCat=null;
+  await store.set(KEY,JSON.stringify(next));
+  sync={...to};saveSync();renderSync();render();
+  toast('Синхронизация включена ✓');pullInbox();
+}
+function askJoin(to,d){
+  const w=document.getElementById('joinWrap');if(!w)return;
+  const n=l=>{const k=(l||[]).filter(t=>!t.done).length;return k+' '+plural(k,'дело','дела','дел')};
+  w.style.display='block';
+  w.innerHTML='<p><b>Здесь и в общем списке разные дела.</b><br>На этом устройстве: '+n(tasks)+'. В общем списке: '+n(d.tasks)+'.</p>'+
+    '<div class="btnrow"><button class="primary" data-m="merge">Объединить, ничего не терять</button>'+
+    '<button class="ghost" data-m="mine">Оставить только дела отсюда</button>'+
+    '<button class="ghost" data-m="cloud">Взять только общий список</button></div>';
+  setSyncStat('wait','Пока ничего не изменено, выбери вариант');
+  let armed=null;
+  w.querySelectorAll('[data-m]').forEach(b=>b.onclick=async()=>{
+    const m=b.dataset.m;
+    if(m!=='merge'&&armed!==m){                              // часть дел пропадёт — переспросить
+      armed=m;b.textContent=m==='mine'?'Точно? Общий список заменится везде':'Точно? Дела с этого устройства пропадут';return}
+    w.querySelectorAll('button').forEach(x=>x.disabled=true);setSyncStat('wait','подключаюсь…');
+    try{await finishJoin(to,m)}
+    catch(e){w.querySelectorAll('button').forEach(x=>x.disabled=false);
+      setSyncStat('err','Не вышло, дела на этом устройстве не тронуты. Проверь интернет и нажми ещё раз.')}
+  });
+}
+function syncOff(){sync={dbUrl:null,id:null};saveSync();renderSync();render()}
 function copyText(t,okmsg){if(navigator.clipboard)navigator.clipboard.writeText(t).then(()=>setSyncStat('ok',okmsg),()=>setSyncStat('err','не удалось скопировать — выдели и скопируй вручную'))}
 function copyCode(){copyText(shareCode(),'код подключения скопирован')}
 function exportCode(){copyText(JSON.stringify({tasks,cats,updatedAt:localUpdatedAt}),'код списка скопирован — вставь его на другом устройстве')}
@@ -358,6 +428,7 @@ function render(){
   $('#n-important').textContent=active.filter(t=>t.important).length||'';
   $('#n-recurring').textContent=b.filter(t=>!t.done&&t.recurring).length||'';
   $('#n-done').textContent=done.length||'';
+  $('#syncHint').style.display=!connected()&&tasks.length?'':'none';
   renderChips();
 
   const doneToday=done.filter(t=>t.completed&&new Date(t.completed).toDateString()===new Date().toDateString()).length;
@@ -630,6 +701,10 @@ document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{
   b.classList.add('on');render();
 });
 
+$('#syncHint').onclick=()=>{
+  $('#syncPanel').style.display='block';renderSync();
+  const w=$('#joinWrap');if(w){w.style.display='block';$('#joinInput').focus()}
+};
 $('#syncBtn').onclick=()=>{
   const p=$('#syncPanel');const open=p.style.display!=='none';
   p.style.display=open?'none':'block';
